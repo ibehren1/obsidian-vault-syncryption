@@ -1,11 +1,14 @@
 """Cost estimates for the admin Billing tab (protocol.md 14.5).
 
 What the server would cost on AWS per calendar month (UTC), by user and vault: outbound
-transfer, from network monitoring (`netmon`), and storage, from an hourly sample of each
-vault's stored bytes, billed per GB-month on the server's disk (EBS) or in S3. Traffic to
-and from S3 isn't charged. A GB is 2^30 bytes. Outbound traffic without a vault (no session,
-the admin page, `/metrics`) and the server's own files (meta.db, netmon.db, certificates)
-are the server's line. A month is billed at the rates in force at its end (now, for the
+transfer and S3 requests, from network monitoring (`netmon`), and storage, from an hourly
+sample of each vault's stored bytes, billed per GB-month on the server's disk (EBS) or in
+S3. Traffic to and from S3 isn't charged; its requests are, in AWS's two tiers:
+tier 1 (PUT, COPY, POST, LIST) and tier 2 (GET, HEAD and the rest; DELETEs are free). Some
+of Litestream's are estimated (`netmon`). A GB is 2^30 bytes.
+Outbound traffic and S3 requests without a vault (no session, the admin page, `/metrics`,
+the cleanup, Litestream) and the server's own files (meta.db, netmon.db, certificates) are
+the server's line. A month is billed at the rates in force at its end (now, for the
 current month), so changing the rates doesn't change past months.
 """
 
@@ -48,17 +51,22 @@ class BillingError(Exception):
 
 @dataclass(frozen=True)
 class Rates:
-    """US dollars per GB sent to clients, and per GB-month on the disk and in S3."""
+    """US dollars per GB sent to clients, per GB-month on the disk and in S3, per 1000 tier
+    1 and per 10,000 tier 2 S3 requests (AWS us-east-2, as the bill states them)."""
 
     transfer_gb: float = 0.09
     local_gb_month: float = 0.08
     s3_gb_month: float = 0.023
+    s3_tier1_1k: float = 0.005
+    s3_tier2_10k: float = 0.004
 
     def json(self) -> dict:
         return {
             "transferPerGb": self.transfer_gb,
             "localPerGbMonth": self.local_gb_month,
             "s3PerGbMonth": self.s3_gb_month,
+            "s3Tier1Per1k": self.s3_tier1_1k,
+            "s3Tier2Per10k": self.s3_tier2_10k,
         }
 
 
@@ -145,7 +153,8 @@ async def run(state: AppState) -> None:
 def rates_at(db: Database, t: int) -> Rates:
     """The rates in force at `t`; the defaults before any were set."""
     row = db.one(
-        "SELECT transfer_gb, local_gb_month, s3_gb_month FROM billing_rates WHERE since <= ? "
+        "SELECT transfer_gb, local_gb_month, s3_gb_month, s3_tier1_1k, s3_tier2_10k "
+        "FROM billing_rates WHERE since <= ? "
         "ORDER BY since DESC LIMIT 1",
         t,
     )
@@ -153,7 +162,13 @@ def rates_at(db: Database, t: int) -> Rates:
 
 
 async def set_rates(state: AppState, rates: Rates) -> None:
-    for v in (rates.transfer_gb, rates.local_gb_month, rates.s3_gb_month):
+    for v in (
+        rates.transfer_gb,
+        rates.local_gb_month,
+        rates.s3_gb_month,
+        rates.s3_tier1_1k,
+        rates.s3_tier2_10k,
+    ):
         if not 0 <= v <= MAX_RATE:
             raise BillingError("bad_rate")
     now = state.now()
@@ -162,8 +177,15 @@ async def set_rates(state: AppState, rates: Rates) -> None:
         with state.db.transaction() as db:
             db.execute(
                 "INSERT OR REPLACE INTO billing_rates (since, transfer_gb, local_gb_month, "
-                "s3_gb_month) VALUES (?, ?, ?, ?)",
-                (now, rates.transfer_gb, rates.local_gb_month, rates.s3_gb_month),
+                "s3_gb_month, s3_tier1_1k, s3_tier2_10k) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    now,
+                    rates.transfer_gb,
+                    rates.local_gb_month,
+                    rates.s3_gb_month,
+                    rates.s3_tier1_1k,
+                    rates.s3_tier2_10k,
+                ),
             )
 
     await state.db.run(write)
@@ -211,16 +233,23 @@ def _money(gb: float, rate: float) -> float:
     return gb * rate
 
 
-def _line(transfer: int, local: float, s3: float, rates: Rates) -> dict:
+def _line(transfer: int, local: float, s3: float, requests: tuple[int, int], rates: Rates) -> dict:
     transfer_cost = _money(transfer / GB, rates.transfer_gb)
     storage_cost = _money(local, rates.local_gb_month) + _money(s3, rates.s3_gb_month)
+    tier1, tier2 = requests
+    request_cost = _money(tier1 / 1000, rates.s3_tier1_1k) + _money(
+        tier2 / 10000, rates.s3_tier2_10k
+    )
     return {
         "transferBytes": transfer,
         "transferCost": transfer_cost,
         "localGbMonths": local,
         "s3GbMonths": s3,
         "storageCost": storage_cost,
-        "total": transfer_cost + storage_cost,
+        "s3Tier1Requests": tier1,
+        "s3Tier2Requests": tier2,
+        "requestCost": request_cost,
+        "total": transfer_cost + storage_cost + request_cost,
     }
 
 
@@ -229,6 +258,7 @@ def _sum(lines: list[dict], rates: Rates) -> dict:
         sum(x["transferBytes"] for x in lines),
         sum(x["localGbMonths"] for x in lines),
         sum(x["s3GbMonths"] for x in lines),
+        (sum(x["s3Tier1Requests"] for x in lines), sum(x["s3Tier2Requests"] for x in lines)),
         rates,
     )
 
@@ -241,7 +271,7 @@ async def month_report(state: AppState, month: str) -> dict:
     if start > now:
         raise BillingError("bad_month")
     stop = min(end, now)
-    outbound, names, monitored = await state.netmon.outbound(start, stop)
+    outbound, requests, names, monitored = await state.netmon.outbound(start, stop)
 
     def read() -> tuple[Rates, dict, list]:
         return (
@@ -257,7 +287,7 @@ async def month_report(state: AppState, month: str) -> dict:
     month_gb_seconds = GB * (end - start)
 
     users: dict[str, dict] = {}
-    for vault_id in sorted((set(storage) | set(outbound)) - {""}):
+    for vault_id in sorted((set(storage) | set(outbound) | set(requests)) - {""}):
         n = vault_names.get(vault_id)
         if n is None:
             continue
@@ -266,19 +296,24 @@ async def month_report(state: AppState, month: str) -> dict:
             outbound.get(vault_id, 0),
             s["local"] / month_gb_seconds,
             s["s3"] / month_gb_seconds,
+            requests.get(vault_id, (0, 0)),
             rates,
         )
         user = users.setdefault(
             n["user_id"], {"userId": n["user_id"], "username": n["username"], "vaults": []}
         )
         user["vaults"].append({"vaultId": vault_id, "vaultName": n["vault_name"], **line})
-    # Traffic of vaults no longer known, and of no vault, is the server's.
-    unknown = sum(v for k, v in outbound.items() if k != "" and k not in vault_names)
+
+    # Traffic and requests of vaults no longer known, and of no vault, are the server's.
+    def unknown(counts: dict) -> list:
+        return [v for k, v in counts.items() if k == "" or k not in vault_names]
+
     server_storage = storage.get("", {"local": 0.0, "s3": 0.0})
     server = _line(
-        outbound.get("", 0) + unknown,
+        sum(unknown(outbound)),
         server_storage["local"] / month_gb_seconds,
         server_storage["s3"] / month_gb_seconds,
+        (sum(r[0] for r in unknown(requests)), sum(r[1] for r in unknown(requests))),
         rates,
     )
     out_users = []

@@ -1,5 +1,5 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { Decrypter } from "age-encryption";
+import { Decrypter, identityToRecipient } from "age-encryption";
 import { describe, expect, it } from "vitest";
 
 import { fromHex, fromUtf8, hex } from "../src/crypto/bytes";
@@ -12,6 +12,7 @@ import {
 	openKeyring,
 	openKeyringChain,
 	openKeyringWithRecovery,
+	recoveryIdentity,
 	recoverySigner,
 	recoverySigningSeed,
 	removeKeyringDeviceAndRotate,
@@ -34,7 +35,7 @@ interface Device {
 const v = loadVectors<{
 	vault: { id: string; name: string };
 	devices: Record<string, Device>;
-	recovery: { identity: string; recipient: string; signerSeed: string; signerPublicKeyText: string };
+	recovery: { identity: string; recipient: string; secret: string; signerSeed: string; signerPublicKeyText: string };
 	blobs: Record<string, { version: number; keyring: string; signature: string; plaintext: unknown }>;
 	cases: { name: string; open: string; as: string; trustedChain: string[]; expect: string }[];
 }>("keyring.json");
@@ -84,6 +85,12 @@ describe("keyring vectors", () => {
 		d.addIdentity(v.recovery.identity);
 		const plaintext = await d.decrypt(blob("v2").keyring);
 		expect(JSON.parse(fromUtf8(plaintext)).version).toBe(2);
+	});
+
+	it("encodes the recovery identity of a secret", async () => {
+		expect(recoveryIdentity(fromHex(v.recovery.secret))).toBe(v.recovery.identity);
+		expect(await identityToRecipient(v.recovery.identity)).toBe(v.recovery.recipient);
+		expect(() => recoveryIdentity(new Uint8Array(31))).toThrow();
 	});
 
 	it("derives the recovery signer", () => {

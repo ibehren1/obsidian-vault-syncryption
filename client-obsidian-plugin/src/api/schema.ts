@@ -652,7 +652,10 @@ export interface components {
             fingerprint: string;
             /** Id */
             id: string;
-            /** Lastseenat */
+            /**
+             * Lastseenat
+             * @description The device's last request, to within 15 minutes (a minute while pending); null before its first.
+             */
             lastSeenAt: string | null;
             /**
              * Locked
@@ -838,7 +841,10 @@ export interface components {
             fingerprint: string;
             /** Id */
             id: string;
-            /** Lastseenat */
+            /**
+             * Lastseenat
+             * @description The device's last request, to within 15 minutes (a minute while pending); null before its first.
+             */
             lastSeenAt: string | null;
             /**
              * Locked

@@ -187,7 +187,7 @@ def home_page(state: AppState, origin: str, health: dict[str, object]) -> HTMLRe
 def make_blob_store(
     settings: Settings,
     s3_metrics: metrics.S3Metrics | None = None,
-    traffic: Callable[[int, int], None] | None = None,
+    traffic: Callable[[int, int, str, int], None] | None = None,
 ) -> BlobStore:
     if settings.blob_s3 is not None:
         return S3BlobStore(settings.blob_s3, s3_metrics, traffic)

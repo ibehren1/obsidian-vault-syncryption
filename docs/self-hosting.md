@@ -259,12 +259,15 @@ are totals for the last hour, day, 7 and 30 days and all monitored time, and a t
 totals per hour, day, week or month in the browser's time zone, each with its busiest
 group. The tab shows how much space it takes, deletes data older than a number of days (0
 deletes everything), and can do that by itself every hour; each vault's hourly outbound
-total stays, for billing. **Billing** estimates the AWS cost of each calendar month (UTC),
+and S3 request totals stay, for billing. **Billing** estimates the AWS cost of each calendar month (UTC),
 by user and by vault, with each user's total adding up their vaults: outbound transfer to
 clients (default $0.09 per GB), and each vault's stored data per GB-month on the server's
-disk (EBS, default $0.08) or in S3 (default $0.023), sampled every hour. Traffic to and
-from S3 isn't charged, and a GB is 2^30 bytes. Traffic without a vault and the server's
-own files (databases, certificates) are a separate Server line. The rates can be changed
+disk (EBS, default $0.08) or in S3 (default $0.023), sampled every hour, and S3 requests
+in AWS's two tiers (defaults $0.005 per 1000 PUT, COPY, POST and LIST, and $0.004 per
+10,000 GET, HEAD and the rest; DELETEs are free). Litestream reports only its uploads, so
+its LISTs and GETs are estimated from its schedule. Traffic to and from S3 isn't charged,
+and a GB is 2^30 bytes. Traffic and S3 requests without a vault (including Litestream's
+replication of meta.db) and the server's own files (databases, certificates) are a separate Server line. The rates can be changed
 on the tab; each month keeps the rates in force at its end. Past months stay listed, back
 to when this server version first ran: there is no history from before.
 
@@ -332,7 +335,7 @@ data, and `GET /admin/api/network`, `/admin/api/network/traffic` and
 `/admin/api/network/totals` return its status and the Network tab's data.
 `GET /admin/api/billing?month=2026-10` returns a month's costs per user and vault,
 `GET /admin/api/billing/months` every month's total, and `POST /admin/api/billing/rates`
-with `{"transferPerGb": 0.09, "localPerGbMonth": 0.08, "s3PerGbMonth": 0.023}` sets the
+with `{"transferPerGb": 0.09, "localPerGbMonth": 0.08, "s3PerGbMonth": 0.023, "s3Tier1Per1k": 0.005, "s3Tier2Per10k": 0.004}` sets the
 rates. The API is
 described in [protocol.md](protocol.md), sections 2 and 14.
 
@@ -378,7 +381,7 @@ Performance tab keeps working.
 | `syncryption_s3_uploaded_bytes_total`, `syncryption_s3_downloaded_bytes_total` | counter | blob bytes uploaded to and downloaded from the bucket |
 | `syncryption_s3_requests_in_flight` | gauge | S3 calls being made |
 | `syncryption_litestream_up` | gauge | only while Litestream replicates `meta.db` (blobs in S3): 1 when the server could read Litestream's metrics at this scrape, else 0 |
-| `litestream_*` | | Litestream's own metrics, passed on under its names while it replicates: among others `litestream_sync_count`, `litestream_sync_error_count` and `litestream_sync_seconds` (syncs of new WAL pages, about once a second), `litestream_total_wal_bytes`, `litestream_replica_operation_total{operation}` and `litestream_replica_operation_bytes{operation}` (its uploads to the bucket), `litestream_db_size`, `litestream_wal_size`, `litestream_txid` and `litestream_disk_full`. Its Go runtime and process metrics are left out. |
+| `litestream_*` | | Litestream's own metrics, passed on under its names while it replicates: among others `litestream_sync_count`, `litestream_sync_error_count` and `litestream_sync_seconds` (syncs of new WAL pages, checked every second, uploaded every 30 seconds), `litestream_total_wal_bytes`, `litestream_replica_operation_total{operation}` and `litestream_replica_operation_bytes{operation}` (its uploads to the bucket), `litestream_db_size`, `litestream_wal_size`, `litestream_txid` and `litestream_disk_full`. Its Go runtime and process metrics are left out. |
 | `process_*`, `python_*` | | the Python server process only: CPU, memory, open files, Python GC |
 
 The `syncryption_container_*` metrics come from the container's own cgroup, so they need
@@ -412,7 +415,7 @@ more than one.
 |---|---|
 | `./data/meta.db` (+ `-wal`, `-shm`) | SQLite: users, devices, vaults, revisions (encrypted metadata) |
 | `./data/blobs/` | encrypted file chunks, when S3 is not used |
-| `./data/netmon.db` (+ `-wal`, `-shm`) | SQLite: network monitoring per minute and outbound bytes per vault per hour (billing); not replicated by Litestream, can be deleted while the server is stopped (the Network and Billing history goes with it) |
+| `./data/netmon.db` (+ `-wal`, `-shm`) | SQLite: network monitoring per minute and outbound bytes and S3 requests (by tier) per vault per hour (billing); not replicated by Litestream, can be deleted while the server is stopped (the Network and Billing history goes with it) |
 | `./data/caddy/` | TLS certificates |
 
 **Space:** the server keeps every version of a file for 30 days and at least the last 10,
@@ -425,9 +428,12 @@ Everything except the certificates is ciphertext or non-secret metadata, but bac
 anyway: losing it means devices have to push everything again.
 - **Local storage:** stop the container, or use `sqlite3 ./data/meta.db ".backup meta.bak"`,
   and copy `./data`.
-- **S3:** blobs live in the bucket, and Litestream continuously replicates `meta.db` to
-  `s3://<bucket>/litestream/`. A new host with an empty `./data` restores the database
-  from the bucket on first start.
+- **S3:** blobs live in the bucket, and Litestream replicates `meta.db` to
+  `s3://<bucket>/litestream/`, uploading new changes every 30 seconds (and everything on a
+  clean stop), so losing the host's disk loses at most the last 30 seconds of the
+  database. Its other checks of the bucket run every 5 minutes or less often, to keep S3
+  requests low. A new host with an empty `./data` restores the database from the bucket
+  on first start.
 
 Your notes are also on every device, so the server is never the only copy.
 

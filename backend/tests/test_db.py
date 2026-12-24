@@ -112,11 +112,11 @@ def schema_5_database(path) -> None:
     db.close()
 
 
-def test_schema_5_migrates_to_11_with_epochs_remote_only_quotas_meta_and_billing(tmp_path):
+def test_schema_5_migrates_to_14_with_epochs_remote_only_quotas_meta_and_billing(tmp_path):
     schema_5_database(tmp_path / "meta.db")
     db = Database(tmp_path / "meta.db")
     db.migrate()
-    assert db.one("PRAGMA user_version")[0] == SCHEMA_VERSION == 11
+    assert db.one("PRAGMA user_version")[0] == SCHEMA_VERSION == 14
     assert BASE_VERSION + len(MIGRATIONS) == SCHEMA_VERSION
     epochs = [r[0] for r in db.all("SELECT epoch FROM revisions ORDER BY rev")]
     assert epochs == [1, 3, 65536, 1]  # a header that can't be read keeps the default
@@ -128,6 +128,9 @@ def test_schema_5_migrates_to_11_with_epochs_remote_only_quotas_meta_and_billing
     assert tuple(db.one("SELECT blob_bytes, blob_quota FROM vaults WHERE id = 'v'")) == (123, None)
     tables = {r[0] for r in db.all("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"storage_samples", "billing_vaults", "billing_rates"} <= tables
+    rate_columns = {r[1] for r in db.all("PRAGMA table_info(billing_rates)")}
+    assert {"s3_tier1_1k", "s3_tier2_10k"} <= rate_columns
+    assert "s3_tier2_1k" not in rate_columns
     db.close()
 
 
@@ -240,3 +243,40 @@ async def test_reads_see_committed_writes_and_refuse_to_write(tmp_path):
             await db.read(lambda: db.conn.execute("DELETE FROM users"))
     finally:
         await asyncio.to_thread(db.close)
+
+
+def test_a_schema_12_database_with_one_request_rate_gets_the_two_tiers(tmp_path):
+    """Server 0.1.47 took schema 12 with one rate for all S3 requests."""
+    db = Database(tmp_path / "meta.db")
+    db.migrate()
+    db.conn.execute("ALTER TABLE billing_rates DROP COLUMN s3_tier1_1k")
+    db.conn.execute("ALTER TABLE billing_rates DROP COLUMN s3_tier2_10k")
+    db.conn.execute("ALTER TABLE billing_rates ADD COLUMN s3_1k_requests REAL NOT NULL DEFAULT 0")
+    db.conn.execute(
+        "INSERT INTO billing_rates (since, transfer_gb, local_gb_month, s3_gb_month, "
+        "s3_1k_requests) VALUES (1, 0.09, 0.08, 0.023, 0.006)"
+    )
+    db.conn.execute("PRAGMA user_version = 12")
+    db.migrate()
+    assert db.one("PRAGMA user_version")[0] == SCHEMA_VERSION
+    row = db.one("SELECT * FROM billing_rates")
+    assert (row["s3_tier1_1k"], row["s3_tier2_10k"]) == (0.006, 0.004)
+    assert "s3_1k_requests" not in row.keys()  # noqa: SIM118 (a Row is a sequence)
+    db.close()
+
+
+def test_a_schema_13_tier_2_rate_per_1000_becomes_per_10000(tmp_path):
+    db = Database(tmp_path / "meta.db")
+    db.migrate()
+    db.conn.execute("ALTER TABLE billing_rates DROP COLUMN s3_tier2_10k")
+    db.conn.execute("ALTER TABLE billing_rates ADD COLUMN s3_tier2_1k REAL NOT NULL DEFAULT 0")
+    db.conn.execute(
+        "INSERT INTO billing_rates (since, transfer_gb, local_gb_month, s3_gb_month, "
+        "s3_tier1_1k, s3_tier2_1k) VALUES (1, 0.09, 0.08, 0.023, 0.005, 0.0005)"
+    )
+    db.conn.execute("PRAGMA user_version = 13")
+    db.migrate()
+    row = db.one("SELECT * FROM billing_rates")
+    assert row["s3_tier2_10k"] == pytest.approx(0.005)
+    assert "s3_tier2_1k" not in row.keys()  # noqa: SIM118 (a Row is a sequence)
+    db.close()

@@ -254,7 +254,7 @@ def test_s3_results_never_carry_the_raw_error_code():
     } <= set(S3_RESULTS)
 
 
-# What Litestream 0.5.17 serves while it replicates to S3 (its Go metrics trimmed).
+# What Litestream 0.5.17 to 0.5.21 serve while they replicate to S3 (its Go metrics trimmed).
 LITESTREAM_TEXT = """\
 # HELP go_goroutines Number of goroutines that currently exist.
 # TYPE go_goroutines gauge

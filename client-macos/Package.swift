@@ -14,7 +14,7 @@ let package = Package(
         .library(name: "SyncryptionAppCore", targets: ["SyncryptionAppCore"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/jedisct1/swift-sodium.git", exact: "0.9.1"),
+        .package(url: "https://github.com/jedisct1/swift-sodium.git", exact: "0.12.0"),
     ],
     targets: [
         .target(name: "SyncryptionCrypto", dependencies: [.product(name: "Clibsodium", package: "swift-sodium")]),

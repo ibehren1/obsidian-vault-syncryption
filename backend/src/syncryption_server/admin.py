@@ -632,6 +632,14 @@ class RatesRequest(BaseModel):
     transferPerGb: float = Field(description="Dollars per GB (2^30 bytes) sent to clients.")
     localPerGbMonth: float = Field(description="Dollars per GB-month on the server's disk.")
     s3PerGbMonth: float = Field(description="Dollars per GB-month in S3.")
+    s3Tier1Per1k: float = Field(
+        default=billing.DEFAULT_RATES.s3_tier1_1k,
+        description="Dollars per 1000 tier 1 S3 requests (PUT, COPY, POST, LIST).",
+    )
+    s3Tier2Per10k: float = Field(
+        default=billing.DEFAULT_RATES.s3_tier2_10k,
+        description="Dollars per 10,000 tier 2 S3 requests (GET, HEAD and the rest).",
+    )
 
 
 def _billing_error(e: billing.BillingError) -> ApiError:
@@ -665,7 +673,14 @@ async def api_billing_rates(body: RatesRequest, admin: ApiAdmin, state: State) -
     """Set the rates, from now on: the current month is billed at them, past months aren't."""
     try:
         await set_rates(
-            state, billing.Rates(body.transferPerGb, body.localPerGbMonth, body.s3PerGbMonth)
+            state,
+            billing.Rates(
+                body.transferPerGb,
+                body.localPerGbMonth,
+                body.s3PerGbMonth,
+                body.s3Tier1Per1k,
+                body.s3Tier2Per10k,
+            ),
         )
     except AdminError as e:
         raise _api_error(e) from e
@@ -835,6 +850,15 @@ table.pick tbody tr { cursor: pointer; }
 .flow .val { font-size: 14px; font-weight: 600; fill: #222; }
 .flow .sub { font-size: 11px; fill: #777; }
 table.pick tbody tr:hover { background: #f5f8f3; }
+/* The Billing tab's rates, folded by default. */
+details.fold > summary { cursor: pointer; }
+details.fold > summary h2 { display: inline; }
+details.fold[open] > summary { margin-bottom: .5rem; }
+section.stripe table.rates td:first-child { width: auto; white-space: nowrap; }
+table.rates td { vertical-align: middle; }
+table.rates input { text-align: right; }
+ul.notes { margin: .75rem 0 0; padding-left: 1.25rem; }
+ul.notes li { margin: .2rem 0; }
 tr.sub td { color: #555; font-size: .9rem; }
 tr.sub td:first-child { padding-left: 1.5rem; }
 .tooltip {
@@ -1456,6 +1480,9 @@ def _cost_cells(line: dict) -> str:
         f'<td class="num">{_gb_months(line["localGbMonths"])}</td>'
         f'<td class="num">{_gb_months(line["s3GbMonths"])}</td>'
         f'<td class="num">{_usd(line["storageCost"])}</td>'
+        f'<td class="num">{line["s3Tier1Requests"]:,}</td>'
+        f'<td class="num">{line["s3Tier2Requests"]:,}</td>'
+        f'<td class="num">{_usd(line["requestCost"])}</td>'
         f'<td class="num"><b>{_usd(line["total"])}</b></td>'
     )
 
@@ -1463,12 +1490,83 @@ def _cost_cells(line: dict) -> str:
 COST_HEADERS = (
     '<th class="num">Outbound</th><th class="num">Transfer</th>'
     '<th class="num">Disk GB-months</th><th class="num">S3 GB-months</th>'
-    '<th class="num">Storage</th><th class="num">Total</th>'
+    '<th class="num">Storage</th><th class="num">Tier 1 requests</th>'
+    '<th class="num">Tier 2 requests</th>'
+    '<th class="num">Requests</th><th class="num">Total</th>'
 )
 
 
 def _month_name(month: str) -> str:
     return datetime.strptime(month, "%Y-%m").strftime("%B %Y")
+
+
+# The Billing tab's rates: key, charge, unit and what it covers.
+RATE_FIELDS = (
+    (
+        "transferPerGb",
+        "Transfer out",
+        "per GB",
+        "Bytes sent to clients. Traffic to and from S3 is free.",
+    ),
+    ("localPerGbMonth", "Disk storage (EBS)", "per GB-month", "Blobs stored on the server's disk."),
+    ("s3PerGbMonth", "S3 storage", "per GB-month", "Blobs stored in the S3 bucket."),
+    (
+        "s3Tier1Per1k",
+        "S3 tier 1 requests",
+        "per 1000",
+        "PUT, COPY, POST and LIST.",
+    ),
+    (
+        "s3Tier2Per10k",
+        "S3 tier 2 requests",
+        "per 10,000",
+        "GET, HEAD and the rest. DELETEs are free.",
+    ),
+)
+RATE_NOTES = (
+    "Estimated AWS cost per calendar month (UTC), per user and vault.",
+    "Storage is sampled every hour and prorated per GB-month. A GB is 2^30 bytes.",
+    "Every attempt of an S3 call counts, retries included. Litestream reports only its "
+    "uploads, so its LISTs and GETs are estimated from its schedule.",
+    "The Server line: traffic and S3 requests without a vault (logins, /health, the admin "
+    "page, /metrics, the cleanup, Litestream's replication of meta.db) and the server's own "
+    "files (meta.db, netmon.db, certificates).",
+    "A month is billed at the rates in force at its end, so a change applies to the current "
+    "month and doesn't change past ones.",
+)
+
+
+def _billing_rates(admin: Admin, rates: dict) -> str:
+    """The rates, one per line, and how the costs are estimated, folded by default."""
+    rows = []
+    for k, label, unit, covers in RATE_FIELDS:
+        if admin.read_only:
+            value = f"${rates[k]:g}"
+        else:
+            value = (
+                f'$<input name="{k}" size="8" inputmode="decimal" value="{rates[k]:g}" '
+                f'required aria-label="{html.escape(label)}">'
+            )
+        rows.append(
+            f'<tr><td>{html.escape(label)}</td><td class="num">{value}</td>'
+            f'<td>{unit}</td><td class="muted">{html.escape(covers)}</td></tr>'
+        )
+    table = (
+        '<table class="rates"><thead><tr><th>Charge</th><th class="num">Rate</th>'
+        f"<th>Unit</th><th>Covers</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
+    )
+    if not admin.read_only:
+        csrf = f'<input type="hidden" name="csrf" value="{html.escape(admin.csrf or "")}">'
+        table = (
+            f'<form method="post" action="/admin/billing/rates">{csrf}{table}'
+            "<button>Save rates</button></form>"
+        )
+    notes = "".join(f"<li>{html.escape(n)}</li>" for n in RATE_NOTES)
+    return (
+        '<section class="stripe"><details class="fold"><summary><h2>Rates</h2> '
+        '<span class="muted">and how costs are estimated</span></summary>'
+        f'{table}<ul class="notes muted">{notes}</ul></details></section>'
+    )
 
 
 def _billing(
@@ -1483,35 +1581,7 @@ def _billing(
     parts = [_header(admin, "billing")]
     if message:
         parts.append(f'<p class="notice{" error" if error else ""}">{html.escape(message)}</p>')
-    explain = (
-        "Estimated AWS cost per calendar month (UTC): outbound transfer to clients per GB, "
-        "and each vault's stored blobs per GB-month, on the server's disk (EBS) or in S3, "
-        "sampled every hour. Traffic to and from S3 isn't charged. A GB is 2^30 bytes. "
-        "Traffic without a vault (logins, /health, the admin page, /metrics) and the "
-        "server's own files (meta.db, netmon.db, certificates) are the server's line. A "
-        "month is billed at the rates in force at its end."
-    )
-    fields = (
-        ("transferPerGb", "Transfer out", "per GB"),
-        ("localPerGbMonth", "Disk (EBS)", "per GB-month"),
-        ("s3PerGbMonth", "S3", "per GB-month"),
-    )
-    if admin.read_only:
-        form = " · ".join(f"{label} ${rates[k]:g} {unit}" for k, label, unit in fields)
-    else:
-        csrf = f'<input type="hidden" name="csrf" value="{html.escape(admin.csrf or "")}">'
-        inputs = " ".join(
-            f'<label>{label} $<input name="{k}" size="7" inputmode="decimal" '
-            f'value="{rates[k]:g}" required> {unit}</label>'
-            for k, label, unit in fields
-        )
-        form = (
-            f'<form method="post" action="/admin/billing/rates">{csrf}{inputs} '
-            "<button>Save</button></form>"
-        )
-    parts.append(
-        f'<section class="stripe"><h2>Rates</h2><p class="muted">{explain}</p>{form}</section>'
-    )
+    parts.append(_billing_rates(admin, rates))
     rows = []
     for m in months:
         selected = report is not None and m["month"] == report["month"]
@@ -1519,7 +1589,7 @@ def _billing(
         link = f'<a href="/admin?tab=billing&amp;month={m["month"]}">{name}</a>'
         rows.append(f"<tr><td>{f'<b>{link}</b>' if selected else link}</td>{_cost_cells(m)}</tr>")
     if not rows:
-        rows.append('<tr><td colspan="7" class="muted">No data yet.</td></tr>')
+        rows.append('<tr><td colspan="10" class="muted">No data yet.</td></tr>')
     parts.append(
         '<section class="stripe"><h2>Months</h2>'
         f"<table><thead><tr><th>Month</th>{COST_HEADERS}</tr></thead>"
@@ -1558,7 +1628,9 @@ def _billing_month(r: dict) -> str:
         f'<section class="stripe"><h2>{title}</h2>'
         f'<p class="muted">{coverage} Rates: ${rates["transferPerGb"]:g} per GB out, '
         f"${rates['localPerGbMonth']:g} per GB-month on disk, ${rates['s3PerGbMonth']:g} per "
-        "GB-month in S3. Each user's line adds up their vaults.</p>"
+        f"GB-month in S3, ${rates['s3Tier1Per1k']:g} per 1000 tier 1 and "
+        f"${rates['s3Tier2Per10k']:g} per 10,000 tier 2 S3 requests. Each user's line "
+        "adds up their vaults.</p>"
         f"<table><thead><tr><th>User / vault</th>{COST_HEADERS}</tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></section>"
     )
@@ -1826,7 +1898,13 @@ async def form_billing_rates(request: Request, state: State) -> Response:
             rates = billing.Rates(
                 *(
                     float(form.get(k, "").strip())
-                    for k in ("transferPerGb", "localPerGbMonth", "s3PerGbMonth")
+                    for k in (
+                        "transferPerGb",
+                        "localPerGbMonth",
+                        "s3PerGbMonth",
+                        "s3Tier1Per1k",
+                        "s3Tier2Per10k",
+                    )
                 )
             )
         except ValueError as e:

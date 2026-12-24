@@ -173,16 +173,26 @@ def test_rates_apply_from_the_month_they_are_set_in(client, alice, clock):
     r = client.post(
         "/admin/api/billing/rates",
         headers=BEARER,
-        json={"transferPerGb": 0.05, "localPerGbMonth": 0.1, "s3PerGbMonth": 0.02},
+        json={
+            "transferPerGb": 0.05,
+            "localPerGbMonth": 0.1,
+            "s3PerGbMonth": 0.02,
+            "s3Tier1Per1k": 0.004,
+            "s3Tier2Per10k": 0.003,
+        },
     )
     assert r.status_code == 204
     assert report(client)["rates"] == {
         "transferPerGb": 0.05,
         "localPerGbMonth": 0.1,
         "s3PerGbMonth": 0.02,
+        "s3Tier1Per1k": 0.004,
+        "s3Tier2Per10k": 0.003,
     }
     august = report(client, "2026-08")
     assert august["rates"]["localPerGbMonth"] == 0.08 and not august["current"]
+    assert august["rates"]["s3Tier1Per1k"] == 0.005
+    assert august["rates"]["s3Tier2Per10k"] == 0.004
     assert vault_line(august, "alice", "Personal")["localGbMonths"] == pytest.approx(1)
     assert vault_line(august, "alice", "Personal")["storageCost"] == pytest.approx(0.08)
     bad = {"transferPerGb": -1, "localPerGbMonth": 0.1, "s3PerGbMonth": 0.02}
@@ -191,6 +201,51 @@ def test_rates_apply_from_the_month_they_are_set_in(client, alice, clock):
     assert [m["month"] for m in months["months"]] == ["2026-09", "2026-08"]
     assert months["months"][1]["total"] == pytest.approx(august["total"]["total"])
     assert months["rates"]["transferPerGb"] == 0.05
+
+
+def test_s3_requests_go_to_the_vault_or_the_server_by_tier(client, alice):
+    s = state(client)
+    with_device = netmon.CURRENT.set({"device": alice.device_id})
+    try:
+        s.netmon.s3(100, 0, "put", attempts=3)  # two retries: three requests
+        s.netmon.s3(0, 100, "get")
+        s.netmon.s3(0, 0, "head")
+        s.netmon.s3(0, 0, "delete")  # free
+    finally:
+        netmon.CURRENT.reset(with_device)
+    s.netmon.s3(0, 0, "list")  # outside a request: the server's
+    s.netmon.add_requests("litestream", tier1=2000, tier2=5000)
+    r = report(client)
+    line = vault_line(r, "alice", "Personal")
+    assert (line["s3Tier1Requests"], line["s3Tier2Requests"]) == (3, 2)
+    assert line["requestCost"] == pytest.approx(3 * 0.005 / 1000 + 2 * 0.004 / 10000)
+    server = r["server"]
+    assert (server["s3Tier1Requests"], server["s3Tier2Requests"]) == (2001, 5000)
+    assert r["total"]["s3Tier1Requests"] == 2004
+    assert r["total"]["requestCost"] == pytest.approx(2.004 * 0.005 + 0.5002 * 0.004)
+    assert r["total"]["total"] == pytest.approx(
+        r["total"]["transferCost"] + r["total"]["storageCost"] + r["total"]["requestCost"]
+    )
+    # Rates left out keep the defaults.
+    rates = {"transferPerGb": 0.09, "localPerGbMonth": 0.08, "s3PerGbMonth": 0.023}
+    assert client.post("/admin/api/billing/rates", headers=BEARER, json=rates).status_code == 204
+    assert report(client)["rates"]["s3Tier1Per1k"] == 0.005
+    assert report(client)["rates"]["s3Tier2Per10k"] == 0.004
+
+
+def test_an_older_netmon_db_gets_the_request_columns(settings, clock):
+    with TestClient(create_app(settings, clock=clock), client=("127.0.0.1", 50000)) as c:
+        c.get("/health")
+    conn = sqlite3.connect(settings.data_dir / netmon.FILE)
+    conn.execute("ALTER TABLE outbound DROP COLUMN s3_tier1")
+    conn.execute("ALTER TABLE outbound DROP COLUMN s3_tier2")
+    conn.commit()
+    conn.close()
+    with TestClient(create_app(settings, clock=clock), client=("127.0.0.1", 50000)) as c:
+        c.app.state.ctx.netmon.add_requests("litestream", tier1=7)
+        r = report(c)
+        assert r["server"]["s3Tier1Requests"] == 7
+        assert r["server"]["transferBytes"] > 0
 
 
 def test_future_and_bad_months_are_refused(client):
@@ -221,12 +276,26 @@ def test_the_billing_tab(client, alice):
     assert "September 2026 (so far)" in page.text and "Personal" in page.text
     assert "Server" in page.text and "$0.08" not in page.text.split("Rates")[0]
     csrf = re.search(r'name="csrf" value="([^"]+)"', page.text)[1]
-    form = {"csrf": csrf, "transferPerGb": "0.1", "localPerGbMonth": "0.08", "s3PerGbMonth": "x"}
+    assert 'name="s3Tier1Per1k"' in page.text and 'name="s3Tier2Per10k"' in page.text
+    # The rates are one per line, in a section folded by default.
+    assert '<details class="fold"><summary><h2>Rates</h2>' in page.text
+    assert "<details open" not in page.text
+    assert page.text.count('<td class="num">$<input name=') == 5
+    assert "Tier 1 requests" in page.text
+    form = {
+        "csrf": csrf,
+        "transferPerGb": "0.1",
+        "localPerGbMonth": "0.08",
+        "s3PerGbMonth": "x",
+        "s3Tier1Per1k": "0.006",
+        "s3Tier2Per10k": "0.005",
+    }
     r = client.post("/admin/billing/rates", data=form, headers=cookie, follow_redirects=False)
     assert r.headers["location"] == "/admin?tab=billing&done=bad_rate"
     form["s3PerGbMonth"] = "0.03"
     r = client.post("/admin/billing/rates", data=form, headers=cookie, follow_redirects=False)
     assert r.headers["location"] == "/admin?tab=billing&done=rates_set"
-    assert 'value="0.03"' in client.get("/admin?tab=billing", headers=cookie).text
+    tab = client.get("/admin?tab=billing", headers=cookie).text
+    assert 'value="0.03"' in tab and 'value="0.006"' in tab and 'value="0.005"' in tab
     bad = client.get("/admin?tab=billing&month=2030-01", headers=cookie)
     assert "Unknown month" in bad.text

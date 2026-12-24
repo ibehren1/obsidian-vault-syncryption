@@ -607,7 +607,7 @@ Query parameters:
 | `pairingCode` | `string` | yes |  |
 | `status` | `string` | yes |  |
 | `createdAt` | `string` | yes |  |
-| `lastSeenAt` | `string` \| `null` | yes |  |
+| `lastSeenAt` | `string` \| `null` | yes | The device's last request, to within 15 minutes (a minute while pending); null before its first. |
 | `remoteOnly` | `boolean` | no | Approved as remote-only. Default `false`. |
 | `locked` | `boolean` | no | A remote-only device locked by another device of the vault. Default `false`. |
 | `meta` | `string` \| `null` | no | The device's metadata, base64url, encrypted by the device (crypto.md 8.5). Null if it set none; cleared when the device is removed. |
@@ -743,7 +743,7 @@ Every error response. `error` is a stable machine code, and `message` never cont
 | `pairingCode` | `string` | yes |  |
 | `status` | `string` | yes |  |
 | `createdAt` | `string` | yes |  |
-| `lastSeenAt` | `string` \| `null` | yes |  |
+| `lastSeenAt` | `string` \| `null` | yes | The device's last request, to within 15 minutes (a minute while pending); null before its first. |
 | `remoteOnly` | `boolean` | no | Approved as remote-only. Default `false`. |
 | `locked` | `boolean` | no | A remote-only device locked by another device of the vault. Default `false`. |
 | `meta` | `string` \| `null` | no | The device's metadata, base64url, encrypted by the device (crypto.md 8.5). Null if it set none; cleared when the device is removed. |

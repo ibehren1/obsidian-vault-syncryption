@@ -53,7 +53,11 @@ CREATING_DEVICE_TTL = 24 * 3600  # a key that registered to create a vault and n
 AUTH_LIMIT = (10, 60.0)  # per client address
 JOIN_FAILURE_LIMIT = (5, 3600)  # wrong shared secrets per client address
 JOIN_FAILURE_TOTAL = (50, 3600)  # wrong shared secrets from all addresses together
-LAST_SEEN_RESOLUTION = 60
+# `last_seen_at` is written at most this often (seconds): each write is a meta.db change
+# Litestream uploads to S3. A pending device's stays to the minute: a full vault replaces
+# the least recently seen pending device, and one that keeps polling must stay ahead.
+LAST_SEEN_RESOLUTION = 15 * 60
+PENDING_LAST_SEEN_RESOLUTION = 60
 
 USERNAME_RE = re.compile(r"^[a-z0-9._-]{1,32}$")
 JOIN_MESSAGE = "This server needs an access secret to join. Contact your administrator."
@@ -539,7 +543,10 @@ def _caller(request: Request, state: AppState) -> tuple[Caller, bool]:
         raise device_locked()
     if row["disabled_at"] is not None:
         raise user_disabled(state.settings.admin_contact)
-    seen = (row["last_seen_at"] or 0) + LAST_SEEN_RESOLUTION <= now
+    resolution = (
+        PENDING_LAST_SEEN_RESOLUTION if row["status"] == "pending" else LAST_SEEN_RESOLUTION
+    )
+    seen = (row["last_seen_at"] or 0) + resolution <= now
     return Caller(
         device_id=row["id"],
         user_id=row["user_id"],

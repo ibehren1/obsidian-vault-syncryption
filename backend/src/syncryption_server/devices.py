@@ -39,7 +39,10 @@ class Device(BaseModel):
     pairingCode: str
     status: str
     createdAt: str
-    lastSeenAt: str | None
+    lastSeenAt: str | None = Field(
+        description="The device's last request, to within 15 minutes (a minute while "
+        "pending); null before its first."
+    )
     remoteOnly: bool = Field(default=False, description="Approved as remote-only.")
     locked: bool = Field(
         default=False, description="A remote-only device locked by another device of the vault."

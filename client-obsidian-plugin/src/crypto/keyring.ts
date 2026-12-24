@@ -3,7 +3,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bech32 } from "@scure/base";
-import { Decrypter, Encrypter, generateX25519Identity, identityToRecipient } from "age-encryption";
+import { Decrypter, Encrypter, identityToRecipient } from "age-encryption";
 
 import { SshEd25519Identity, SshEd25519Recipient } from "./age-ssh";
 import { equal, fromB64u, fromUtf8, hex, toB64u, utf8 } from "./bytes";
@@ -262,9 +262,22 @@ export function recoverySigner(identity: string): string {
 	return signer;
 }
 
+/**
+ * The native age X25519 identity, `AGE-SECRET-KEY-1...`, of a 32-byte secret (crypto.md 9).
+ * Made here rather than with age-encryption's deprecated `generateX25519Identity`: the
+ * recovery key stays X25519, as the keyring's other recipients are classic and age won't
+ * mix them with a post-quantum one.
+ */
+export function recoveryIdentity(secret: Uint8Array): string {
+	if (secret.length !== 32) throw new Error("a recovery secret is 32 bytes");
+	return bech32.encodeFromBytes("age-secret-key-", secret).toUpperCase();
+}
+
 /** A new recovery key (crypto.md 9). The identity is shown once and never stored. */
 export async function generateRecoveryKey(): Promise<RecoveryKey> {
-	const identity = await generateX25519Identity();
+	const secret = crypto.getRandomValues(new Uint8Array(32));
+	const identity = recoveryIdentity(secret);
+	secret.fill(0);
 	return { identity, recipient: await identityToRecipient(identity), signer: recoverySigner(identity) };
 }
 

@@ -12,6 +12,8 @@ const forbiddenImports = [
 	"sshpk",
 ];
 
+const CODE = ["**/*.{js,mjs,cjs,ts,mts,cts}"];
+
 // The review bot's config (eslint-plugin-obsidianmd), limited to `src/` and package.json: the
 // tests and build scripts aren't part of the plugin. Its JavaScript-only blocks are dropped.
 function obsidianReviewRules() {
@@ -23,8 +25,9 @@ function obsidianReviewRules() {
 
 export default tseslint.config(
 	{ ignores: ["main.js", "node_modules/"] },
-	js.configs.recommended,
-	...tseslint.configs.recommended,
+	// The JavaScript and TypeScript rules apply to code only: package.json is linted as JSON by
+	// the review rules below, and these rules can't read JSON.
+	...[js.configs.recommended, ...tseslint.configs.recommended].map((config) => ({ files: CODE, ...config })),
 	// The rules the community plugin review bot runs, on the plugin code it reviews.
 	...obsidianReviewRules(),
 	{

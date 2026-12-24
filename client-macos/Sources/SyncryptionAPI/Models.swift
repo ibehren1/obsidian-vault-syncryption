@@ -185,6 +185,7 @@ public struct Device: Codable, Equatable, Sendable {
     public var createdAt: String
     public var fingerprint: String
     public var id: String
+    /// The device's last request, to within 15 minutes (a minute while pending); null before its first.
     public var lastSeenAt: String?
     /// A remote-only device locked by another device of the vault.
     public var locked: Bool?
@@ -580,6 +581,7 @@ public struct SelfDevice: Codable, Equatable, Sendable {
     public var createdAt: String
     public var fingerprint: String
     public var id: String
+    /// The device's last request, to within 15 minutes (a minute while pending); null before its first.
     public var lastSeenAt: String?
     /// A remote-only device locked by another device of the vault.
     public var locked: Bool?

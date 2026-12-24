@@ -276,6 +276,8 @@ device), `vaultName` and `username`.
   "meta": null
 }
 ```
+- `lastSeenAt` is the device's last request, to within 15 minutes (a minute while it is
+  pending), or `null` before its first.
 - `status` is `pending`, `active` or `revoked`. A vault has at most 5 pending devices (a
   new one replaces the one seen least recently, section 5.2), and a pending device that
   isn't approved expires after 24 h.
@@ -698,7 +700,7 @@ API. Every route needs `ADMIN_TOKEN`.
   GB of 2^30 bytes from 1 to 1048576, empty for no quota) act and redirect to
   `/admin?done=<code>`; `POST /admin/network/{prune|auto-prune}` (form field `days`) and
   `POST /admin/billing/rates` (form fields `transferPerGb`, `localPerGbMonth`,
-  `s3PerGbMonth`) redirect to `/admin?tab=network&done=<code>` and
+  `s3PerGbMonth`, `s3Tier1Per1k`, `s3Tier2Per10k`) redirect to `/admin?tab=network&done=<code>` and
   `/admin?tab=billing&done=<code>`.
 - **JSON:**
   - `GET /admin/api/performance` returns the snapshot of section 14.2.
@@ -869,7 +871,8 @@ outbound bytes. It is always on.
   crash left open ends at its last minute with data.
 - **Deleting:** the minutes older than a number of days (0 deletes everything) are deleted
   on request, or every hour once the administrator sets a number of days (1 to 3650). The
-  hourly totals per vault are kept. The file's free pages are given back after each
+  hourly totals per vault (outbound bytes and tier 1 and tier 2 S3 requests, section
+  14.5) are kept. The file's free pages are given back after each
   deletion.
 - **Settings:** `POST /admin/api/network` with `{"autoPruneDays": <1 to 3650>}` or
   `{"clearAutoPrune": true}` returns `204`. `POST /admin/api/network/prune` with
@@ -918,10 +921,19 @@ the 1st to the last day), by user and vault, so the administrator can see who dr
 cost.
 
 - **Charges:** outbound transfer to clients per GB (`web_out` of section 14.4, from the
-  hourly totals per vault), and stored blobs per GB-month, on the server's disk (EBS) or
-  in S3, depending on where blobs were stored. Traffic to and from S3 isn't charged. A GB
-  is 2^30 bytes. Defaults: $0.09 per GB out, $0.08 per GB-month on disk, $0.023 per
-  GB-month in S3.
+  hourly totals per vault), stored blobs per GB-month, on the server's disk (EBS) or in
+  S3, depending on where blobs were stored, and S3 requests in AWS's two tiers,
+  from the same hourly totals. Tier 1 is PUT, COPY, POST and LIST, tier 2 GET, HEAD and
+  the rest; DELETEs are free and not counted. Each attempt of a call the blob store
+  retried counts. Litestream's own metrics count only its uploads (tier 1), so its LISTs
+  and GETs are estimated from its schedule in `litestream.yml`: an L0 retention check
+  LISTs L0 every 5 minutes; a compaction (at most once per level interval, 5 minutes,
+  1 hour and 24 hours, when its source level has new files) LISTs its source level and,
+  above L1, GETs each new file (L1 reads L0 from the local disk); and the daily snapshot
+  LISTs the snapshots and each level to enforce retention.
+  Traffic to and from S3 isn't charged. A GB is 2^30 bytes. Defaults: $0.09 per GB out,
+  $0.08 per GB-month on disk, $0.023 per GB-month in S3, $0.005 per 1000 tier 1 and
+  $0.004 per 10,000 tier 2 requests (AWS us-east-2, as its bill states them).
 - **Storage samples:** at the start of every hour (and a minute after the server starts)
   the server writes each vault's stored blob bytes (`blob_bytes`, section 12) and the
   size of its own files on the disk (`meta.db`, `netmon.db`, the TLS certificates) to
@@ -930,11 +942,13 @@ cost.
   (purged) holds nothing from then on. GB-months are the bytes times the seconds they
   were held, divided by 2^30 and by the seconds of the month, as AWS prorates. The
   current month counts up to now.
-- **Server line:** outbound traffic without a vault (no session, the admin page,
-  `/metrics`, devices of a vault no longer known) and the server's own files. It is
+- **Server line:** outbound traffic and S3 requests without a vault (no session, the admin
+  page, `/metrics`, the hourly cleanup, Litestream, devices of a vault no longer known) and
+  the server's own files. It is
   charged to no user.
 - **Rates:** `POST /admin/api/billing/rates` with `{"transferPerGb", "localPerGbMonth",
-  "s3PerGbMonth"}` (dollars, 0 to 1000; else `400 bad_request`; `403 demo` on a demo
+  "s3PerGbMonth", "s3Tier1Per1k", "s3Tier2Per10k"}` (dollars, 0 to 1000; a request rate
+  left out is its default; else `400 bad_request`; `403 demo` on a demo
   server) returns `204`. Rates apply from the moment they are set; each month is billed
   at the rates in force at its end (now, for the current month), so a change doesn't
   change past months.
@@ -945,12 +959,14 @@ cost.
   recorded (while the server ran). `users` is `[{"userId", "username", "vaults", ...}]`
   sorted by name, each vault `{"vaultId", "vaultName", ...}`, and every line (vault, user,
   `server`, `total`) has `transferBytes`, `transferCost`, `localGbMonths`, `s3GbMonths`,
-  `storageCost` and `total`, in dollars. A user's line adds up its vaults; `total` adds
+  `storageCost`, `s3Tier1Requests`, `s3Tier2Requests`, `requestCost` and `total`, in
+  dollars (the requests are counts). A user's line adds up its vaults; `total` adds
   up the users and the server.
 - **Months:** `GET /admin/api/billing/months` returns `{"months", "rates"}`: the months
   from the first sample or outbound hour to now, newest first (at most 24), each with
   `month`, `current`, `monitoredSeconds`, `elapsedSeconds` and its total line, and the
   current rates.
-- **Page:** the rates form (read-only on a demo server), the months table (each links to
+- **Page:** the rates, one per line with what each covers, and notes on how the costs
+  are estimated, in a section folded by default (a form, read-only on a demo server), the months table (each links to
   its month) and the selected month: each user's line with its vaults below, the server
   line and the total.

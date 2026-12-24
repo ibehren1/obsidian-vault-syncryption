@@ -67,6 +67,10 @@ def test_render_with_caddy_and_litestream(env, tmp_path, capsys):
     # Litestream's metrics listen inside the container only, where the server reads them.
     assert 'addr: "127.0.0.1:9091"' in litestream
     assert "litestream_metrics=127.0.0.1:9091" in out
+    # Slower S3 polling than Litestream's defaults, for fewer requests.
+    assert "\nl0-retention-check-interval: 5m\n" in litestream
+    assert "levels:\n  - interval: 5m\n  - interval: 1h\n  - interval: 24h\n" in litestream
+    assert "\n      sync-interval: 30s\n" in litestream
 
 
 def test_render_while_moving_off_s3(env, tmp_path, capsys):

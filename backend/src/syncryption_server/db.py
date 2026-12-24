@@ -26,7 +26,7 @@ from pathlib import Path
 BASE_VERSION = 5
 # Read-only connections for `Database.read`, each on its own thread.
 READERS = 5
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 14
 OLD_DATA_MESSAGE = (
     "This server's data predates server 0.1.4 (one key per device per vault). "
     "Delete ./data (or the S3 data) and start again."
@@ -56,6 +56,19 @@ CREATE TABLE billing_rates (
     s3_gb_month REAL NOT NULL
 );
 """
+
+# Schema 12: the rates per 1000 tier 1 and tier 2 S3 requests (protocol.md 14.5).
+BILLING_REQUESTS = (
+    "ALTER TABLE billing_rates ADD COLUMN s3_tier1_1k REAL NOT NULL DEFAULT 0.005;"
+    "ALTER TABLE billing_rates ADD COLUMN s3_tier2_1k REAL NOT NULL DEFAULT 0.0004"
+)
+
+# Schema 14: the tier 2 rate per 10,000 requests, as AWS bills it, instead of per 1000.
+TIER2_PER_10K = (
+    "ALTER TABLE billing_rates ADD COLUMN s3_tier2_10k REAL NOT NULL DEFAULT 0.004;"
+    "UPDATE billing_rates SET s3_tier2_10k = s3_tier2_1k * 10;"
+    "ALTER TABLE billing_rates DROP COLUMN s3_tier2_1k"
+)
 
 SCHEMA = (
     """
@@ -195,6 +208,10 @@ CREATE TABLE maintenance (
 );
 """
     + BILLING
+    + ";"
+    + BILLING_REQUESTS
+    + ";"
+    + TIER2_PER_10K
 )
 
 
@@ -209,6 +226,18 @@ def _revision_epochs(conn: sqlite3.Connection) -> None:
     ]
     conn.executemany("UPDATE revisions SET epoch = ? WHERE vault_id = ? AND rev = ?", updates)
     conn.execute("CREATE INDEX revisions_file_epoch ON revisions(vault_id, file_id, epoch)")
+
+
+def _request_rates(conn: sqlite3.Connection) -> None:
+    """Give `billing_rates` the tier 1 and tier 2 request rates, whatever it has now."""
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(billing_rates)")}
+    for statement in BILLING_REQUESTS.split(";"):
+        column = statement.split("ADD COLUMN ")[1].split()[0]
+        if column not in columns:
+            conn.execute(statement)
+    if "s3_1k_requests" in columns:
+        conn.execute("UPDATE billing_rates SET s3_tier1_1k = s3_1k_requests")
+        conn.execute("ALTER TABLE billing_rates DROP COLUMN s3_1k_requests")
 
 
 # Later schema changes: MIGRATIONS[0] takes BASE_VERSION to BASE_VERSION + 1, and so on. An
@@ -229,6 +258,12 @@ MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
     "ALTER TABLE devices ADD COLUMN meta BLOB",
     # Schema 11: storage samples and rates for the admin Billing tab (protocol.md 14.5).
     BILLING,
+    # Schema 12: the rates per 1000 tier 1 and tier 2 S3 requests (protocol.md 14.5).
+    _request_rates,
+    # Schema 13: the same, for a database server 0.1.47 took to schema 12 with one rate for
+    # all requests (`s3_1k_requests`), which becomes the tier 1 rate.
+    _request_rates,
+    TIER2_PER_10K,
 ]
 
 

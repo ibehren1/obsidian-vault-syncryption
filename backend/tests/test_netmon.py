@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from syncryption_server import netmon
+from syncryption_server import litestream, netmon
 from syncryption_server.app import create_app
 from tests.helpers import ADMIN_TOKEN, SECRET, Device, blob
 
@@ -105,11 +105,19 @@ def test_s3_bytes_go_to_the_device_that_caused_them(settings, clock, s3_settings
         # Outside a request (the hourly cleanup): the server's.
         c.portal.call(state.store.exists, "blobs/x/y/ab/abcd")
         s = by_source(c)
+        bill = c.get("/admin/api/billing", headers=BEARER).json()
     mine = s[f"device:{d.device_id}"]
     assert mine["s3_out"] == len(body) and mine["s3_in"] == len(body)
     assert mine["s3_ops"] >= 2
     assert s["anonymous"]["s3_ops"] == 1  # the /health ping
     assert s["server"]["s3_ops"] == 1 and s["server"]["s3_in"] == 0
+    # Billed by tier: the device's upload (PUT) and download (GET, and the HEAD of its
+    # existence check); the ping and the cleanup's HEAD are tier 2 on the Server line.
+    [user] = bill["users"]
+    [line] = user["vaults"]
+    assert line["s3Tier1Requests"] >= 1 and line["s3Tier2Requests"] >= 1
+    assert bill["server"]["s3Tier1Requests"] == 0
+    assert bill["server"]["s3Tier2Requests"] >= 2
 
 
 def test_litestream_bytes_are_the_change_between_samples():
@@ -130,6 +138,35 @@ def test_litestream_bytes_are_the_change_between_samples():
     samples["litestream_replica_operation_total"][0] = ({"operation": "PUT"}, 7.0)
     m._litestream_sample(metrics)
     assert m.pending == {(600, "litestream", ""): [0, 0, 0, 0, 500, 2]}
+    # Its 2 uploads are tier 1; no check or compaction ran between the samples.
+    assert m.requests == {(0, "litestream", ""): [2, 0]}
+
+
+def test_litestream_uncounted_requests_are_estimated_from_its_schedule():
+    e = litestream.Estimator()
+    # No uploads: only the L0 retention checks, a LIST each.
+    assert e.requests(0, 3600, 0) == (3600 // litestream.L0_RETENTION_CHECK_INTERVAL, 0)
+    assert e.requests(3600, 3601, 1) == (0, 0)  # an upload: L1 has work
+    # 3900 is an L0 check and an L1 compaction, which reads the L0 file from the disk.
+    assert e.requests(3601, 3900, 0) == (2, 0)
+    # 7200: L2 compacts the new L1 file, a GET; L1 has nothing new.
+    assert e.requests(3900, 7200, 0) == (11 + 1, 1)
+    # The end of the day: L3 compacts the L2 file, and the snapshot's retention LISTs the
+    # snapshots and the three levels.
+    assert e.requests(7200, 86400, 0) == (264 + 1 + 4, 1)
+    assert e.requests(86400, 86400 + 300, 0) == (1, 0)
+
+
+def test_server_s3_calls_are_billed_by_tier_with_retries():
+    m = netmon.NetMonitor(clock=lambda: 7200.0)
+    m.enabled = True
+    m.s3(10, 0, "put", attempts=2)
+    m.s3(0, 0, "list")
+    m.s3(0, 10, "get")
+    m.s3(0, 0, "head")
+    m.s3(0, 0, "delete")
+    assert m.requests == {(7200, "server", ""): [3, 2]}
+    assert m.pending[(7200, "server", "")][netmon.FIELDS.index("s3_ops")] == 6
 
 
 def test_monitoring_and_its_data_survive_a_restart(settings, clock):

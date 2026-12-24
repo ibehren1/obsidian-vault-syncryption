@@ -1,6 +1,6 @@
 [project]
 name = "syncryption-server"
-version = "0.1.46"
+version = "0.1.52"
 description = "Vault Syncryption sync server: stores and relays end-to-end encrypted Obsidian vault data"
 readme = "README.md"
 authors = [
@@ -9,23 +9,23 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "aioboto3>=15.5.0",
-    "cryptography>=50.0.2",
-    "fastapi>=0.142.2",
-    "prometheus-client>=0.26.0",
-    "uvicorn[standard]>=0.54.0",
+    "cryptography>=51.0.1",
+    "fastapi>=0.168.4",
+    "prometheus-client>=0.27.0",
+    "uvicorn[standard]>=0.58.0",
 ]
 
 [build-system]
-requires = ["uv_build>=0.12.1,<0.13.0"]
+requires = ["uv_build>=0.13.5,<0.14.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.13.1",
-    "moto[server]>=5.2.3",
-    "pytest>=9.1.1",
-    "pytest-asyncio>=1.4.0",
-    "ruff>=0.16.10",
+    "httpx2>=2.18.2",
+    "moto[server]>=5.2.7",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.8",
 ]
 
 [tool.ruff]

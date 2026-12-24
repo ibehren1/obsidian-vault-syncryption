@@ -284,8 +284,8 @@ export default class SyncryptionPlugin extends Plugin {
 				}),
 			);
 			// Mobile apps are suspended in the background: let the lock go instead of letting it expire.
-			this.registerDomEvent(document, "visibilitychange", () => {
-				if (document.visibilityState === "hidden") {
+			this.registerDomEvent(activeDocument, "visibilitychange", () => {
+				if (activeDocument.visibilityState === "hidden") {
 					void this.locks?.releaseAll().catch(() => {});
 					return;
 				}
@@ -682,7 +682,7 @@ export default class SyncryptionPlugin extends Plugin {
 	/** Lock the note in the active editor, and warn if another device is editing it. */
 	private async holdActive(): Promise<void> {
 		const locks = this.locks;
-		if (!locks || document.visibilityState === "hidden") return;
+		if (!locks || activeDocument.visibilityState === "hidden") return;
 		const path = this.app.workspace.getActiveFile()?.path ?? null;
 		const lockable = path !== null && isMergeable(path) && this.filter()(path) ? path : null;
 		try {

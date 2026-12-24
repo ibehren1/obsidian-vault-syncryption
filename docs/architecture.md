@@ -61,8 +61,9 @@ Python 3.12, managed with uv. Package `syncryption_server` under `backend/src/`.
 | `sync` | revision commits with the `parentRev` check, history, change feed, long-poll |
 | `locks` | lease locks and `locksSeq` |
 | `admin` | `/admin` page and `/admin/api` (token, session cookie and CSRF, user and vault listing, disable, enable, purge, maintenance mode, each vault's remote-only grace period and storage quota, the Performance tab with its snapshot JSON and `static/admin-performance.js`, the Activity tab with its totals per device and `static/admin-activity.js`, the Network tab with `static/admin-network.js`, the Billing tab) |
-| `billing` | the Billing tab's estimates: hourly samples of each vault's stored bytes and the server's own files into `storage_samples` (meta.db), the rates and their history, and per calendar month (UTC) the outbound transfer and GB-months per vault, user and server line |
-| `netmon` | network monitoring for the admin Network tab: an outermost ASGI middleware that counts each request's bytes (bodies, request and status lines, headers) by device or source, the S3 store's bytes per call attributed through a context variable to the request that made it (`server` outside requests), Litestream's replica bytes from its metrics; per-minute counters written every 15 s to `/data/netmon.db` (a separate SQLite file that Litestream doesn't replicate, with device, vault and user names copied in), an hourly outbound total per vault for billing, the queries behind the graphs, range and period totals, and pruning by age |
+| `billing` | the Billing tab's estimates: hourly samples of each vault's stored bytes and the server's own files into `storage_samples` (meta.db), the rates and their history, and per calendar month (UTC) the outbound transfer, GB-months and tier 1 and tier 2 S3 requests per vault, user and server line |
+| `netmon` | network monitoring for the admin Network tab: an outermost ASGI middleware that counts each request's bytes (bodies, request and status lines, headers) by device or source, the S3 store's bytes per call attributed through a context variable to the request that made it (`server` outside requests), Litestream's replica bytes from its metrics; per-minute counters written every 15 s to `/data/netmon.db` (a separate SQLite file that Litestream doesn't replicate, with device, vault and user names copied in), hourly outbound bytes and tier 1 and tier 2 S3 requests per vault for billing (each attempt of a blob store call, by operation; DELETEs free; Litestream's uploads plus the LISTs and GETs `litestream` estimates), the queries behind the graphs, range and period totals, and pruning by age |
+| `litestream` | Litestream's schedule in `litestream.yml` (sync every 30 s, L0 retention check every 5 min, compaction levels at 5 min, 1 h and 24 h) and the estimate of the S3 requests it makes but doesn't count in its metrics |
 | `migrate` | `MIGRATE_TO_S3` and `MIGRATE_FROM_S3` one-shot copies, run by the entrypoint before serving |
 | `__main__` | the entrypoint's commands: `check`, `check-data`, `render`, `migrate`, `health`, `openapi` (the schema `npm run api-types` reads) and `apidocs` (generates `docs/api.md`) |
 
@@ -203,6 +204,8 @@ erDiagram
         real transfer_gb
         real local_gb_month
         real s3_gb_month
+        real s3_tier1_1k
+        real s3_tier2_10k
     }
 ```
 - A device row is one key in one vault (`devices.vault_id`); its `status` is its access to
@@ -237,8 +240,8 @@ sequenceDiagram
 ```
 - Ids are text: UUIDv4 for users and vaults, `d_...` for devices. Times are integer Unix
   seconds.
-- The schema version is `PRAGMA user_version`, currently 11. An empty database is created
-  at the current version; a database at version 5 to 10 is migrated step by step, each step
+- The schema version is `PRAGMA user_version`, currently 14. An empty database is created
+  at the current version; a database at version 5 to 13 is migrated step by step, each step
   in its own transaction. Versions 1 to 4 come from servers before 0.1.4 (one key for every
   vault of a user) and aren't migrated: the server and the entrypoint's `check-data` refuse
   them with a message to delete the data.
@@ -252,7 +255,8 @@ sequenceDiagram
   threads, each with its own read-only connection, run beside the writer, each `fn` in one
   read transaction, so it sees one snapshot of everything committed before it started.
   Authentication reads the session on a reader and updates `last_seen_at` on the writer
-  only when it is due. Using a connection on the event loop thread, or `transaction()` in
+  only when it is due: every 15 minutes, every minute for a pending device (each write is
+  a change Litestream uploads). Using a connection on the event loop thread, or `transaction()` in
   `read`, raises an error. Nothing is
   awaited inside a transaction; notifications, blob I/O and blob locks stay on the loop,
   between the `fn`s.
@@ -312,8 +316,8 @@ sequenceDiagram
 
 ## 3. Container (`backend/Dockerfile`, `backend/entrypoint.sh`)
 The image is built in three stages: a `ghcr.io/astral-sh/uv` stage that installs the
-locked dependencies into `/app/.venv`, the Litestream 0.5.17 release binary (checked
-against a pinned SHA-256) and the Caddy 2.11 binary from the official image (pinned by digest). The runtime
+locked dependencies into `/app/.venv`, the Litestream 0.5.21 release binary (checked
+against a pinned SHA-256) and the Caddy 2.11.9 binary from the official image (pinned by digest). The runtime
 is `python:3.12-slim-bookworm`. The entrypoint uses small commands from
 `python -m syncryption_server` (`check`, `check-data`, `render`, `migrate`, `health`), so
 the environment rules live in one place (`config.py`).
@@ -368,7 +372,10 @@ flowchart TD
    - `BEHIND_PROXY=TRUE`: uvicorn on `0.0.0.0:8080` with `--no-proxy-headers`. The app
      reads `X-Forwarded-*` itself, and only from peers in `TRUSTED_PROXIES`.
    - With blobs in S3, everything runs under `litestream replicate -exec`, so the database
-     is replicated while the app runs and Litestream stops when the app does. The app
+     is replicated while the app runs and Litestream stops when the app does.
+     `litestream.yml` slows Litestream's S3 polling down from its defaults: new WAL pages
+     are uploaded every 30 s, the L0 retention check runs every 5 min, and the compaction
+     levels every 5 min, 1 h and 24 h. The app
      gets `SYNCRYPTION_LITESTREAM_METRICS=127.0.0.1:9091` and adds Litestream's metrics
      to `/metrics` and the admin page. With
      `MIGRATE_FROM_S3=TRUE`, blobs are served from `/data` and Litestream doesn't run.

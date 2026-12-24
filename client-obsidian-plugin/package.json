@@ -1,6 +1,6 @@
 {
 	"name": "syncryption-plugin",
-	"version": "0.1.44",
+	"version": "0.1.48",
 	"private": true,
 	"description": "Vault Syncryption Obsidian plugin",
 	"type": "module",
@@ -15,30 +15,30 @@
 	"license": "MIT",
 	"devDependencies": {
 		"@eslint/js": "^9.39.5",
-		"@types/node": "^26.6.4",
+		"@types/node": "^26.6.12",
 		"esbuild": "^0.28.2",
 		"eslint": "^9.39.5",
-		"eslint-plugin-obsidianmd": "^0.4.2",
-		"fake-indexeddb": "^6.2.5",
-		"globals": "^17.13.0",
-		"obsidian": "^1.13.1",
+		"eslint-plugin-obsidianmd": "^0.6.0",
+		"fake-indexeddb": "^6.2.9",
+		"globals": "^17.15.1",
+		"obsidian": "~1.13.1",
 		"openapi-typescript": "^7.13.0",
 		"typescript": "~5.9.3",
-		"typescript-eslint": "^8.71.0",
-		"vitest": "^5.0.3"
+		"typescript-eslint": "^8.77.0",
+		"vitest": "^5.1.2"
 	},
 	"allowScripts": {
 		"esbuild@0.28.2": true,
 		"fsevents": false
 	},
 	"dependencies": {
-		"@noble/ciphers": "^2.4.0",
-		"@noble/curves": "^2.4.0",
-		"@noble/hashes": "^2.4.0",
-		"@scure/base": "^2.4.0",
-		"age-encryption": "^0.3.1",
+		"@noble/ciphers": "^2.5.0",
+		"@noble/curves": "^2.5.2",
+		"@noble/hashes": "^2.5.1",
+		"@scure/base": "^2.5.1",
+		"age-encryption": "^0.4.0",
 		"bcrypt-pbkdf": "^1.0.2",
-		"node-diff3": "^3.2.1"
+		"node-diff3": "^4.0.0"
 	},
 	"overrides": {
 		"moment": "^2.31.0",

@@ -22,9 +22,10 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from syncryption_server import apidocs
+from syncryption_server import apidocs, litestream
 from syncryption_server.config import ConfigError, Settings, load_settings
 from syncryption_server.db import OldDataError, check_file
+from syncryption_server.litestream import duration
 from syncryption_server.migrate import (
     MigrationError,
     check_not_moved_off_s3,
@@ -63,12 +64,17 @@ def litestream_config(settings: Settings) -> str:
     lines = [
         # Its metrics, read only by the server's `/metrics` and admin page, never exposed.
         f'addr: "{LITESTREAM_METRICS}"',
+        # Slower S3 polling than Litestream's defaults (`litestream` module).
+        f"l0-retention-check-interval: {duration(litestream.L0_RETENTION_CHECK_INTERVAL)}",
+        "levels:",
+        *(f"  - interval: {duration(i)}" for i in litestream.LEVEL_INTERVALS),
         "dbs:",
         f"  - path: {settings.db_path}",
         "    replica:",
         "      type: s3",
         f"      bucket: {settings.s3.bucket}",
         "      path: litestream",
+        f"      sync-interval: {duration(litestream.SYNC_INTERVAL)}",
         "      access-key-id: ${S3_ACCESS_KEY}",
         "      secret-access-key: ${S3_SECRET_KEY}",
     ]

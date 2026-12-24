@@ -13,9 +13,9 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-edi
 # Litestream, checked against the release checksums.
 FROM debian:bookworm-slim AS litestream
 ARG TARGETARCH
-ARG LITESTREAM_VERSION=0.5.17
-ARG LITESTREAM_SHA256_AMD64=cfb371176d164437ae869f8351cfde49bd1804ae71c61923f75c9cba9c9c006d
-ARG LITESTREAM_SHA256_ARM64=f8ca4a050095c1efbda2c4365172e61bf9d955ea0d9ac42f448b52e51819baa5
+ARG LITESTREAM_VERSION=0.5.21
+ARG LITESTREAM_SHA256_AMD64=c6bf22d41d4d33a1b7bdcab72babba74f412d20b3404ac4079dd32902c914cb6
+ARG LITESTREAM_SHA256_ARM64=9633042e7586712b44412c8e4326175cb27ffd23f44696a2cea82100685be066
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
@@ -31,7 +31,7 @@ RUN set -eu; \
 
 # Caddy, pinned by the digest of its multi-arch index: a moved tag can't change the build.
 # To upgrade: docker buildx imagetools inspect caddy:<version>, and copy its Digest.
-FROM caddy:2.11@sha256:f2a1290d0463aad60660d4ec134943f183ee2a5f6c3eb7bf32dd984f2f020772 AS caddy
+FROM caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7 AS caddy
 
 # Runtime: Python, the virtualenv, Caddy and Litestream.
 FROM python:3.12-slim-bookworm

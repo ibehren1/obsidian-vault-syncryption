@@ -150,16 +150,19 @@ def s3_result(error: Exception) -> str:
 
 class _Call:
     """One measured S3 call: `seen` notes the retries botocore made for its response.
-    `sent` and `received` are its body bytes, for network monitoring."""
+    `sent` and `received` are its body bytes, and `attempts` the requests it took, for
+    network monitoring."""
 
     def __init__(self, metrics: S3Metrics | None, operation: str):
         self.metrics = metrics
         self.operation = operation
         self.sent = 0
         self.received = 0
+        self.attempts = 1
 
     def seen(self, response: dict[str, Any]) -> dict[str, Any]:
         retries = response.get("ResponseMetadata", {}).get("RetryAttempts") or 0
+        self.attempts = 1 + retries
         if self.metrics is not None and retries:
             self.metrics.retries.labels(self.operation).inc(retries)
         return response
@@ -177,11 +180,12 @@ class S3BlobStore:
         self,
         settings: S3Settings,
         metrics: S3Metrics | None = None,
-        traffic: Callable[[int, int], None] | None = None,
+        traffic: Callable[[int, int, str, int], None] | None = None,
     ):
         self.settings = settings
         self.metrics = metrics
-        # Told each call's bytes sent and received (netmon.NetMonitor.s3).
+        # Told each call's bytes sent and received, its operation and how many requests it
+        # took (netmon.NetMonitor.s3).
         self.traffic = traffic
         self._stack: AsyncExitStack | None = None
         self._client: Any = None
@@ -225,7 +229,7 @@ class S3BlobStore:
                 yield call
         finally:
             if self.traffic is not None:
-                self.traffic(call.sent, call.received)
+                self.traffic(call.sent, call.received, call.operation, call.attempts)
 
     @asynccontextmanager
     async def _timed(self, call: _Call) -> AsyncIterator[None]:
